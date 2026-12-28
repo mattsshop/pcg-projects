@@ -16,7 +16,7 @@ const isUuid = (c, h) => fullUuid(c && c.uuid) === U16(h);
 const SERVICES = [U16('ff00'), U16('ffe0'), U16('ae30'), '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
 const IOS = typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 let showAll = IOS; // iPhone Bluetooth browsers: skip the filtered list
-const CHUNK = 128;
+let CHUNK = 128;
 let chunkDelay = 20;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,6 +27,7 @@ export const BLE_SUPPORTED = !!BT;
 
 let device = null, ch = null, notify = null;
 let lastMsg = 0, skipNotify = false;
+let rx = []; // bytes received on the status channel
 // Step log, shown in the app under the Print button to help troubleshoot.
 export const log = [];
 let onLog = () => {};
@@ -81,7 +82,14 @@ async function openGatt() {
   if (!skipNotify) {
     try {
       const n = statusCh;
-      if (n) { await n.startNotifications(); n.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); notify = n; note('Status channel on'); }
+      if (n) {
+        await n.startNotifications();
+        n.addEventListener('characteristicvaluechanged', (ev) => {
+          lastMsg = Date.now();
+          try { const v = ev.target.value; rx.push(...new Uint8Array(v.buffer, v.byteOffset || 0, v.byteLength)); if (rx.length > 128) rx = rx.slice(-128); } catch (e) { /* ignore */ }
+        });
+        notify = n; note('Status channel on');
+      }
     } catch (e) { note('Status channel not available: ' + errText(e)); }
   }
   await wait(500);
@@ -170,7 +178,21 @@ export function toRaster(canvas, headDots = 384) {
 }
 
 // Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
+// The M110 reports 1a 0f 0c on the status channel when a label has finished printing (1a 0b b8 = cancelled).
+async function waitDone(timeoutMs) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    for (let k = 0; k + 2 < rx.length; k++) {
+      if (rx[k] === 0x1a && rx[k + 1] === 0x0f && rx[k + 2] === 0x0c) { rx = []; return 'done'; }
+      if (rx[k] === 0x1a && rx[k + 1] === 0x0b && rx[k + 2] === 0xb8) { rx = []; return 'cancelled'; }
+    }
+    await wait(60);
+  }
+  return 'timeout';
+}
+
 async function sendLabel(r, speed, density) {
+  rx = [];
   await write(new Uint8Array([0x1b, 0x4e, 0x0d, speed])); await wait(30);
   await write(new Uint8Array([0x1b, 0x4e, 0x04, density])); await wait(30);
   await write(new Uint8Array([0x1f, 0x11, 0x0a])); await wait(30); // labels with gaps
@@ -182,8 +204,9 @@ async function sendLabel(r, speed, density) {
 
 // Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
 export async function printLabels(canvases, opts = {}) {
-  const { headDots = 384, density = 12, speed = 5, fast = false, onProgress = () => {}, shouldStop = () => false } = opts;
-  chunkDelay = fast ? 6 : 20;
+  const { headDots = 384, density = 12, speed = 5, fast = false, fastest = false, onProgress = () => {}, shouldStop = () => false } = opts;
+  chunkDelay = fastest ? 4 : fast ? 6 : 20;
+  CHUNK = fastest ? 180 : 128;
   if (!isConnected()) await connect();
   for (let i = 0; i < canvases.length; i++) {
     if (shouldStop()) return i;
@@ -204,7 +227,16 @@ export async function printLabels(canvases, opts = {}) {
     }
     // Let it finish printing and feed to the next gap before the next label; sending too soon makes
     // the M110 misread picture data as commands and feed blank labels.
-    if (i < canvases.length - 1) await wait(fast ? Math.max(1500, Math.ceil(r.lines / 220 * 1000) + 400) : Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500);
+    if (i < canvases.length - 1) {
+      const safe = (fast || fastest) ? Math.max(1500, Math.ceil(r.lines / 220 * 1000) + 400) : Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500;
+      if (notify && device && device.gatt.connected) {
+        // Start the next label as soon as the printer says it's done (with the safe time as a limit).
+        const t0 = Date.now();
+        const res = await waitDone(safe + 4000);
+        note(`Printer ${res === 'done' ? 'finished' : res === 'cancelled' ? 'reported cancelled' : 'did not report'} label ${i + 1} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+        await wait(res === 'done' ? ((fast || fastest) ? 250 : 500) : 0);
+      } else await wait(safe);
+    }
   }
   onProgress(canvases.length, canvases.length);
   return canvases.length;
