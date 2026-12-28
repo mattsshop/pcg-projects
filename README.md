@@ -3,7 +3,7 @@
 Perimeter Construction Group's app for running hotel projects during construction.
 Hosted on GitHub Pages, backed by Firebase (Auth + Firestore + Storage).
 
-**Current version: v0.7.1** (shown in the footer of every page)
+**Current version: v0.7.2** (shown in the footer of every page)
 
 ## Module 1 — Rooms & QR codes
 
@@ -68,6 +68,8 @@ scans/{token}                       public copy of one room for the QR scan page
 ```
 
 ## Versions
+
+- **0.7.2** – Phomemo Bluetooth: if the printer drops the link after the status channel is turned on, reconnect without it; auto-reconnect and resend a label if the link drops mid-label; *Connection details* step log under the Print button.
 
 - **0.7.1** – Phomemo Bluetooth fixes for M110 on Android: filtered printer list, waits for first-time pairing, retries the connection, keeps the printer after an error (no repeated pairing prompts), enables printer status notifications, and waits ≥2.5 s between labels so the printer doesn't feed blanks.
 

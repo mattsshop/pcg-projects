@@ -15,7 +15,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const BLE_SUPPORTED = typeof navigator !== 'undefined' && !!navigator.bluetooth;
 
 let device = null, ch = null, notify = null;
-let lastMsg = 0;
+let lastMsg = 0, skipNotify = false;
+// Step log, shown in the app under the Print button to help troubleshoot.
+export const log = [];
+let onLog = () => {};
+export function setLogListener(fn) { onLog = fn || (() => {}); }
+function note(t) { const s = new Date().toLocaleTimeString() + '  ' + t; log.push(s); if (log.length > 60) log.shift(); onLog(s); }
 
 export const isConnected = () => !!(device && device.gatt && device.gatt.connected && ch);
 export const printerName = () => (device ? device.name || 'Phomemo printer' : '');
@@ -34,21 +39,29 @@ async function waitReady() {
 }
 
 async function openGatt() {
+  note('Connecting to ' + printerName() + '…');
   const server = await device.gatt.connect();
-  await wait(150);
+  await wait(300);
   let svc = null;
-  for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); break; } catch (e) { /* try next */ } }
-  if (!svc) throw new Error('No Phomemo printer service found');
+  for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); note('Found printer service ' + (typeof s === 'number' ? '0x' + s.toString(16) : s)); break; } catch (e) { /* try next */ } }
+  if (!svc) throw new Error(device.gatt.connected ? 'No Phomemo printer service found' : 'Printer dropped the connection while connecting');
   const chars = await svc.getCharacteristics();
   ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
   if (!ch) throw new Error('No writable printer channel found');
-  // The printer reports status on 0xff03; turning it on helps some printers accept jobs.
-  try {
-    notify = chars.find((c) => c.uuid.startsWith('0000ff03')) || null;
-    if (notify) { await notify.startNotifications(); notify.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); }
-  } catch (e) { notify = null; }
-  await wait(200);
-  if (!device.gatt.connected) throw new Error('Printer dropped the connection');
+  note('Print channel ' + ch.uuid.slice(4, 8) + (ch.properties.writeWithoutResponse ? ' (fast write)' : ' (write with reply)'));
+  notify = null;
+  if (!skipNotify) {
+    try {
+      const n = chars.find((c) => c.uuid.startsWith('0000ff03'));
+      if (n) { await n.startNotifications(); n.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); notify = n; note('Status channel on'); }
+    } catch (e) { note('Status channel not available: ' + e.message); }
+  }
+  await wait(500);
+  if (!device.gatt.connected) {
+    if (notify || !skipNotify) { skipNotify = true; note('Link dropped after turning on the status channel — will reconnect without it'); }
+    throw new Error('Printer dropped the connection');
+  }
+  note('Connected');
 }
 
 // Must be called from a tap/click (browser rule for Bluetooth pairing).
@@ -68,7 +81,7 @@ export async function connect() {
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     try { await openGatt(); return printerName(); }
-    catch (e) { lastErr = e; try { device.gatt.disconnect(); } catch (x) { /* ignore */ } await wait(600 * (attempt + 1)); }
+    catch (e) { lastErr = e; note('Connect attempt ' + (attempt + 1) + ' failed: ' + e.message); try { device.gatt.disconnect(); } catch (x) { /* ignore */ } await wait(800 * (attempt + 1)); }
   }
   throw lastErr;
 }
@@ -79,14 +92,17 @@ export function forget() {
 }
 
 async function write(bytes) {
-  if (!ch) throw new Error('Printer not connected');
+  if (!ch || !device || !device.gatt.connected) throw new Error('Printer not connected');
   if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) {
     try { await ch.writeValueWithoutResponse(bytes); return; } catch (e) { if (!ch.properties.write) throw e; }
   }
   await ch.writeValue(bytes);
 }
 async function writeChunked(bytes) {
-  for (let i = 0; i < bytes.length; i += CHUNK) { await write(bytes.slice(i, i + CHUNK)); await wait(20); }
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    if (!device || !device.gatt.connected) throw new Error(`Printer disconnected while sending (${Math.round(i / bytes.length * 100)}% sent)`);
+    await write(bytes.slice(i, i + CHUNK)); await wait(20);
+  }
 }
 
 // Turn a label canvas into the printer's 1-bit raster, fitted and centred across the print head.
@@ -108,6 +124,17 @@ export function toRaster(canvas, headDots = 384) {
 }
 
 // Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
+async function sendLabel(r, speed, density) {
+  await write(new Uint8Array([0x1b, 0x4e, 0x0d, speed])); await wait(30);
+  await write(new Uint8Array([0x1b, 0x4e, 0x04, density])); await wait(30);
+  await write(new Uint8Array([0x1f, 0x11, 0x0a])); await wait(30); // labels with gaps
+  await write(new Uint8Array([0x1d, 0x76, 0x30, 0x00, r.bytesPerLine & 255, r.bytesPerLine >> 8, r.lines & 255, r.lines >> 8]));
+  await writeChunked(r.bytes);
+  await wait(300);
+  await write(new Uint8Array([0x1f, 0xf0, 0x05, 0x00, 0x1f, 0xf0, 0x03, 0x00]));
+}
+
+// Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
 export async function printLabels(canvases, opts = {}) {
   const { headDots = 384, density = 12, speed = 5, onProgress = () => {}, shouldStop = () => false } = opts;
   if (!isConnected()) await connect();
@@ -115,17 +142,22 @@ export async function printLabels(canvases, opts = {}) {
     if (shouldStop()) return i;
     onProgress(i, canvases.length);
     const r = toRaster(canvases[i], headDots);
-    await write(new Uint8Array([0x1b, 0x4e, 0x0d, speed])); await wait(30);
-    await write(new Uint8Array([0x1b, 0x4e, 0x04, density])); await wait(30);
-    await write(new Uint8Array([0x1f, 0x11, 0x0a])); await wait(30); // labels with gaps
-    await write(new Uint8Array([0x1d, 0x76, 0x30, 0x00, r.bytesPerLine & 255, r.bytesPerLine >> 8, r.lines & 255, r.lines >> 8]));
-    await writeChunked(r.bytes);
-    await wait(300);
-    await write(new Uint8Array([0x1f, 0xf0, 0x05, 0x00, 0x1f, 0xf0, 0x03, 0x00]));
+    for (let tries = 0; ; tries++) {
+      try {
+        if (!isConnected()) { note('Reconnecting…'); await connect(); }
+        note(`Sending label ${i + 1} (${r.bytesPerLine * 8}×${r.lines} dots)`);
+        await sendLabel(r, speed, density);
+        note(`Label ${i + 1} sent`);
+        break;
+      } catch (e) {
+        note(`Label ${i + 1} failed: ${e.message}`);
+        if (tries >= 2) throw e;
+        ch = null; await wait(1500);
+      }
+    }
     // Let it finish printing and feed to the next gap before the next label; sending too soon makes
     // the M110 misread picture data as commands and feed blank labels.
     await wait(Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500);
-    if (!device || !device.gatt.connected) throw new Error('Printer disconnected after label ' + (i + 1));
   }
   onProgress(canvases.length, canvases.length);
   return canvases.length;
