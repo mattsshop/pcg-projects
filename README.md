@@ -3,7 +3,7 @@
 Perimeter Construction Group's app for running hotel projects during construction.
 Hosted on GitHub Pages, backed by Firebase (Auth + Firestore + Storage).
 
-**Current version: v0.7.4** (shown in the footer of every page)
+**Current version: v0.7.5** (shown in the footer of every page)
 
 ## Module 1 — Rooms & QR codes
 
@@ -68,6 +68,8 @@ scans/{token}                       public copy of one room for the QR scan page
 ```
 
 ## Versions
+
+- **0.7.5** – Phomemo Bluetooth on iPhone (Bluefy): falls back to an unfiltered printer list, tolerates browsers missing some Bluetooth functions, logs every step from the first tap, and always shows the error text.
 
 - **0.7.4** – Tap your name at the top → *Set a password*: adds email/password sign-in to a Google account, for browsers where Google sign-in can't work (Bluefy on iPhone). Clear message when Google sign-in fails in such a browser.
 

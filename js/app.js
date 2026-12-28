@@ -1,9 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.4';
-import * as api from './api.js?v=0.7.4';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.4';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.4';
-import * as ble from './phomemo-ble.js?v=0.7.4';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.5';
+import * as api from './api.js?v=0.7.5';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.5';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.5';
+import * as ble from './phomemo-ble.js?v=0.7.5';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -655,13 +655,15 @@ function phomemoDialog(labs, single = false) {
         const btn = $('#blePrint', out); btn.disabled = true; stop = false;
         try {
           if (!ble.isConnected()) { msg.textContent = 'Pick your printer…'; await ble.connect(); }
+          msg.textContent = 'Connected to ' + ble.printerName();
           $('#bleForget', out).hidden = false; $('#bleStop', out).hidden = false;
           const n = await ble.printLabels(canvases, { headDots: head, density: dens, fast, onProgress: (i, t) => { msg.textContent = i < t ? `Printing ${i + 1} of ${t} on ${ble.printerName()}…` : `Done — ${t} printed.`; }, shouldStop: () => stop });
           if (stop) msg.textContent = `Stopped after ${n} label${n === 1 ? '' : 's'}.`;
         } catch (err) {
-          if (err.name === 'NotFoundError') msg.textContent = 'No printer picked.';
+          console.error(err);
+          if (err && err.name === 'NotFoundError' && !/filter|service/i.test(err.message || '')) msg.textContent = 'No printer picked.';
           else if (err.name === 'SecurityError' || err.name === 'NotAllowedError') msg.textContent = 'Bluetooth permission was blocked — allow Nearby devices / Bluetooth for Chrome, then try again.';
-          else { msg.innerHTML = 'Could not print: ' + esc(err.message) + '<br>Tap Print to try again (it reconnects to the same printer). If it keeps failing, open <b>Connection details</b> and send a screenshot.'; const d = $('details', out); if (d) d.open = true; }
+          else { msg.innerHTML = 'Could not print: ' + esc(ble.errText(err)) + '<br>Tap Print to try again (it reconnects to the same printer). If it keeps failing, open <b>Connection details</b> and send a screenshot.'; const d = $('details', out); if (d) d.open = true; }
         } finally { btn.disabled = false; $('#bleStop', out).hidden = true; }
       };
       return;

@@ -32,14 +32,22 @@ export const printerName = () => (device ? device.name || 'Phomemo printer' : ''
 // After picking a printer for the first time Android may still be finishing the pairing —
 // wait until the printer is heard (or 3 s) before connecting.
 async function waitReady() {
-  if (!device.watchAdvertisements) return wait(3000);
-  await new Promise((res) => {
-    const ac = new AbortController(); let done = false;
-    const fin = () => { if (!done) { done = true; try { ac.abort(); } catch (e) { /* ignore */ } res(); } };
-    setTimeout(fin, 4000);
-    device.addEventListener('advertisementreceived', fin, { once: true });
-    device.watchAdvertisements({ signal: ac.signal }).catch(fin);
-  });
+  try {
+    if (typeof device.watchAdvertisements !== 'function' || typeof device.addEventListener !== 'function') { note('Waiting 3 s for pairing…'); return wait(3000); }
+    await new Promise((res) => {
+      const ac = typeof AbortController === 'function' ? new AbortController() : null; let done = false;
+      const fin = () => { if (!done) { done = true; try { if (ac) ac.abort(); } catch (e) { /* ignore */ } res(); } };
+      setTimeout(fin, 4000);
+      try { device.addEventListener('advertisementreceived', fin, { once: true }); } catch (e) { /* ignore */ }
+      try { Promise.resolve(device.watchAdvertisements(ac ? { signal: ac.signal } : undefined)).catch(fin); } catch (e) { fin(); }
+    });
+  } catch (e) { note('Pairing wait skipped: ' + errText(e)); await wait(2000); }
+}
+
+export function errText(e) {
+  if (!e) return 'unknown error';
+  const t = [e.name && e.name !== 'Error' ? e.name : '', e.message || ''].filter(Boolean).join(': ');
+  return t || String(e) || 'unknown error';
 }
 
 async function openGatt() {
@@ -54,13 +62,14 @@ async function openGatt() {
   if (!chars.length) for (const u of ['0000ff02-0000-1000-8000-00805f9b34fb', '0000ff03-0000-1000-8000-00805f9b34fb']) { try { chars.push(await svc.getCharacteristic(u)); } catch (e) { /* not there */ } }
   ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
   if (!ch) throw new Error('No writable printer channel found');
-  note('Print channel ' + ch.uuid.slice(4, 8) + (ch.properties.writeWithoutResponse ? ' (fast write)' : ' (write with reply)'));
+  const pr = ch.properties || {};
+  note(`Print channel ${String(ch.uuid).slice(4, 8)} — props: ${pr.writeWithoutResponse ? 'writeNoReply ' : ''}${pr.write ? 'write ' : ''}${pr.notify ? 'notify' : ''}; methods: ${typeof ch.writeValueWithoutResponse === 'function' ? 'writeValueWithoutResponse ' : ''}${typeof ch.writeValue === 'function' ? 'writeValue' : ''}`);
   notify = null;
   if (!skipNotify) {
     try {
       const n = chars.find((c) => c.uuid.startsWith('0000ff03'));
       if (n) { await n.startNotifications(); n.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); notify = n; note('Status channel on'); }
-    } catch (e) { note('Status channel not available: ' + e.message); }
+    } catch (e) { note('Status channel not available: ' + errText(e)); }
   }
   await wait(500);
   if (!device.gatt.connected) {
@@ -72,22 +81,32 @@ async function openGatt() {
 
 // Must be called from a tap/click (browser rule for Bluetooth pairing).
 export async function connect() {
-  if (!BLE_SUPPORTED) throw new Error('This browser can\'t use Bluetooth. Use Chrome on Android or a computer.');
+  if (!BLE_SUPPORTED) throw new Error('This browser can\'t use Bluetooth. Use Chrome on Android or a computer, or the Bluefy app on iPhone.');
   let fresh = false;
   if (!device) {
-    device = await BT.requestDevice({
-      filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [0xff00] }],
-      optionalServices: SERVICES
-    });
-    device.addEventListener('gattserverdisconnected', () => { ch = null; notify = null; });
+    note('Opening printer list… (' + (navigator.bluetooth ? 'Web Bluetooth' : 'WebBLE') + ', ' + (/iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'computer') + ')');
+    try {
+      device = await BT.requestDevice({
+        filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [0xff00] }],
+        optionalServices: SERVICES
+      });
+    } catch (e) {
+      if (e && e.name === 'NotFoundError' && !/filter/i.test(e.message || '')) throw e; // user cancelled
+      note('Filtered list not supported (' + errText(e) + ') — showing all devices');
+      device = await BT.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
+    }
+    note('Picked: ' + printerName());
+    try { device.addEventListener('gattserverdisconnected', () => { ch = null; notify = null; }); }
+    catch (e) { try { device.ongattserverdisconnected = () => { ch = null; notify = null; }; } catch (x) { /* ignore */ } }
     fresh = true;
   }
+  if (!device.gatt) { const n = printerName(); forget(); throw new Error('This browser gave no Bluetooth connection for "' + n + '"'); }
   if (device.gatt.connected && ch) return printerName();
   if (fresh) await waitReady();
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     try { await openGatt(); return printerName(); }
-    catch (e) { lastErr = e; note('Connect attempt ' + (attempt + 1) + ' failed: ' + e.message); try { device.gatt.disconnect(); } catch (x) { /* ignore */ } await wait(800 * (attempt + 1)); }
+    catch (e) { lastErr = e; note('Connect attempt ' + (attempt + 1) + ' failed: ' + errText(e)); try { device.gatt.disconnect(); } catch (x) { /* ignore */ } await wait(800 * (attempt + 1)); }
   }
   throw lastErr;
 }
@@ -99,8 +118,9 @@ export function forget() {
 
 async function write(bytes) {
   if (!ch || !device || !device.gatt.connected) throw new Error('Printer not connected');
-  if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) {
-    try { await ch.writeValueWithoutResponse(bytes); return; } catch (e) { if (!ch.properties.write) throw e; }
+  const pr = ch.properties || {};
+  if (typeof ch.writeValueWithoutResponse === 'function' && pr.writeWithoutResponse !== false) {
+    try { await ch.writeValueWithoutResponse(bytes); return; } catch (e) { if (typeof ch.writeValue !== 'function') throw e; }
   }
   await ch.writeValue(bytes);
 }
@@ -157,7 +177,7 @@ export async function printLabels(canvases, opts = {}) {
         note(`Label ${i + 1} sent`);
         break;
       } catch (e) {
-        note(`Label ${i + 1} failed: ${e.message}`);
+        note(`Label ${i + 1} failed: ${errText(e)}`);
         if (tries >= 2) throw e;
         ch = null; await wait(1500);
       }
