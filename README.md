@@ -3,7 +3,7 @@
 Perimeter Construction Group's app for running hotel projects during construction.
 Hosted on GitHub Pages, backed by Firebase (Auth + Firestore + Storage).
 
-**Current version: v0.7.6** (shown in the footer of every page)
+**Current version: v0.7.7** (shown in the footer of every page)
 
 ## Module 1 — Rooms & QR codes
 
@@ -68,6 +68,8 @@ scans/{token}                       public copy of one room for the QR scan page
 ```
 
 ## Versions
+
+- **0.7.7** – Phomemo Bluetooth on iPhone (Bluefy): recognises short channel IDs ("ff02"), asks for the print channel by exact ID, logs all channels — fixes "says printed but nothing prints".
 
 - **0.7.6** – iPhone (Bluefy): Bluetooth IDs sent as full UUIDs; opens the full device list straight away (one request per tap), and after a failed filtered list the next tap goes straight to the full list.
 

@@ -10,6 +10,9 @@
 
 // Full 128-bit UUID strings: some iPhone Bluetooth browsers reject the short 16-bit numbers.
 const U16 = (h) => `0000${h}-0000-1000-8000-00805f9b34fb`;
+// Browsers report UUIDs differently ("ff02", "FF02", "0000ff02", full) — compare them in full lowercase form.
+const fullUuid = (u) => { u = String(u || '').toLowerCase(); if (/^[0-9a-f]{4}$/.test(u)) return U16(u); if (/^[0-9a-f]{8}$/.test(u)) return u + '-0000-1000-8000-00805f9b34fb'; return u; };
+const isUuid = (c, h) => fullUuid(c && c.uuid) === U16(h);
 const SERVICES = [U16('ff00'), U16('ffe0'), U16('ae30'), '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
 const IOS = typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
 let showAll = IOS; // iPhone Bluetooth browsers: skip the filtered list
@@ -63,15 +66,21 @@ async function openGatt() {
   if (!svc) throw new Error(device.gatt.connected ? 'No Phomemo printer service found' : 'Printer dropped the connection while connecting');
   let chars = [];
   try { chars = await svc.getCharacteristics(); } catch (e) { /* some iPhone Bluetooth browsers only support looking one up */ }
-  if (!chars.length) for (const u of ['0000ff02-0000-1000-8000-00805f9b34fb', '0000ff03-0000-1000-8000-00805f9b34fb']) { try { chars.push(await svc.getCharacteristic(u)); } catch (e) { /* not there */ } }
-  ch = chars.find((c) => String(c.uuid).toLowerCase().startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
+  note('Channels: ' + (chars.map((c) => fullUuid(c.uuid).slice(4, 8)).join(', ') || 'none listed'));
+  // Ask for the print channel (ff02) by its exact ID first, then fall back to the list.
+  ch = null;
+  try { ch = await svc.getCharacteristic(U16('ff02')); } catch (e) { /* not by ID */ }
+  if (!ch) ch = chars.find((c) => isUuid(c, 'ff02')) || null;
+  if (!ch) { note('No ff02 print channel — trying the first writable one'); ch = chars.find((c) => c.properties && (c.properties.writeWithoutResponse || c.properties.write)) || null; }
   if (!ch) throw new Error('No writable printer channel found');
+  let statusCh = chars.find((c) => isUuid(c, 'ff03')) || null;
+  if (!statusCh) { try { statusCh = await svc.getCharacteristic(U16('ff03')); } catch (e) { /* none */ } }
   const pr = ch.properties || {};
-  note(`Print channel ${String(ch.uuid).slice(4, 8)} — props: ${pr.writeWithoutResponse ? 'writeNoReply ' : ''}${pr.write ? 'write ' : ''}${pr.notify ? 'notify' : ''}; methods: ${typeof ch.writeValueWithoutResponse === 'function' ? 'writeValueWithoutResponse ' : ''}${typeof ch.writeValue === 'function' ? 'writeValue' : ''}`);
+  note(`Print channel ${fullUuid(ch.uuid).slice(4, 8)} — props: ${pr.writeWithoutResponse ? 'writeNoReply ' : ''}${pr.write ? 'write ' : ''}${pr.notify ? 'notify' : ''}; methods: ${typeof ch.writeValueWithoutResponse === 'function' ? 'writeValueWithoutResponse ' : ''}${typeof ch.writeValue === 'function' ? 'writeValue' : ''}`);
   notify = null;
   if (!skipNotify) {
     try {
-      const n = chars.find((c) => String(c.uuid).toLowerCase().startsWith('0000ff03'));
+      const n = statusCh;
       if (n) { await n.startNotifications(); n.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); notify = n; note('Status channel on'); }
     } catch (e) { note('Status channel not available: ' + errText(e)); }
   }
