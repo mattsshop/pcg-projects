@@ -1,9 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.3';
-import * as api from './api.js?v=0.7.3';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.3';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.3';
-import * as ble from './phomemo-ble.js?v=0.7.3';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.4';
+import * as api from './api.js?v=0.7.4';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.4';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.4';
+import * as ble from './phomemo-ble.js?v=0.7.4';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -113,6 +113,7 @@ function viewLogin() {
       <label class="f" id="nmWrap" hidden><span>Your name</span><input id="nm"></label>
       <div class="row"><button class="primary" id="go">Sign in</button><button id="google">Sign in with Google</button></div>
       <p class="small"><button class="link" id="toggle">Create an account</button> · <button class="link" id="forgot">Forgot password</button></p>
+      <p class="small muted">Using the Bluefy app on iPhone? Google sign-in doesn't work there — use your email and password. (Signed up with Google? Set a password first from Chrome or Safari: tap your name at the top → Set a password.)</p>
     </div>`;
   let creating = false;
   $('#toggle').onclick = () => { creating = !creating; $('#nmWrap').hidden = !creating; $('#go').textContent = creating ? 'Create account' : 'Sign in'; $('#toggle').textContent = creating ? 'I already have an account' : 'Create an account'; };
@@ -121,7 +122,17 @@ function viewLogin() {
     const em = $('#em').value.trim(), pw = $('#pw').value;
     if (creating) await be.signUp(em, pw, $('#nm').value.trim()); else await be.signIn(em, pw);
   });
-  $('#google').onclick = (e) => busy(e.target, () => be.signInGoogle());
+  $('#google').onclick = async (e) => {
+    const b = e.target; b.disabled = true;
+    try { await be.signInGoogle(); }
+    catch (err) {
+      console.error(err);
+      const msg = String(err.code || '') + ' ' + String(err.message || '');
+      if (/initial state|popup|operation-not-supported|web-storage|cancelled-popup|internal-error/i.test(msg) && !/popup-closed-by-user/.test(msg)) {
+        alert("Google sign-in doesn't work in this browser (for example the Bluefy app).\n\nSign in with your email and a password instead. If you normally use Google: sign in with Google once in Chrome or Safari, tap your name at the top → Set a password, then come back here and use that email + password.");
+      } else if (!/popup-closed-by-user/.test(msg)) alert('Sign-in failed: ' + (err.message || err));
+    } finally { b.disabled = false; }
+  };
   $('#forgot').onclick = async () => { const em = $('#em').value.trim(); if (!em) return alert('Type your email first.'); await be.resetPassword(em); toast('Reset email sent'); };
 }
 function viewPending() {
@@ -144,6 +155,27 @@ function confirmDeleteProject(p, after) {
   ok.onclick = () => busy(ok, async () => {
     await api.deleteProject(p.id, (t) => ($('#dmsg', m.el).textContent = t));
     m.close(); toast('Project deleted'); after();
+  });
+}
+
+// ---------------- account (set a password) ----------------
+function accountDialog() {
+  const be = api.backend();
+  const has = be.hasPassword ? be.hasPassword() : false;
+  const m = modal(`<h3>Your account</h3>
+    <p class="small">${esc(state.user.email)}</p>
+    <h3 style="font-size:1rem;margin-top:12px">${has ? 'Change your password' : 'Set a password'}</h3>
+    <p class="small muted">${has ? '' : 'You sign in with Google. Adding a password lets you also sign in with your email and password — needed in browsers where Google sign-in doesn\'t work, like the Bluefy app on iPhone (for Bluetooth label printing).'}</p>
+    <label class="f"><span>New password (at least 6 characters)</span><input id="np1" type="password" autocomplete="new-password"></label>
+    <label class="f"><span>Type it again</span><input id="np2" type="password" autocomplete="new-password"></label>
+    <div class="actions"><button id="x">Close</button><button class="primary" id="ok">${has ? 'Change password' : 'Set password'}</button></div>`);
+  $('#x', m.el).onclick = m.close;
+  $('#ok', m.el).onclick = (e) => busy(e.target, async () => {
+    const a = $('#np1', m.el).value, b = $('#np2', m.el).value;
+    if (a.length < 6) return alert('Use at least 6 characters.');
+    if (a !== b) return alert("The two passwords don't match.");
+    await be.setPassword(a);
+    m.close(); alert(`Password saved. You can now sign in anywhere with ${state.user.email} and this password.`);
   });
 }
 
@@ -781,6 +813,8 @@ async function checkForUpdate() {
     try { state.profile = await api.ensureProfile(u); }
     catch (e) { console.error(e); app.innerHTML = `<div class="card"><h3>Could not load your account</h3><p class="small muted">${esc(e.message)}</p></div>`; return; }
     $('#who').textContent = state.profile.name || u.email;
+    $('#who').title = 'Your account / set a password';
+    $('#who').onclick = accountDialog;
     $('#usersLink').hidden = !isAdmin();
     if (!state.profile.approved) return viewPending();
     route();

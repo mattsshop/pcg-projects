@@ -123,6 +123,7 @@ export async function createBackend() {
     async deleteFile() {},
     onAuth(cb) { setTimeout(() => cb(user), 0); return () => {}; },
     async signIn() {}, async signUp() {}, async signInGoogle() {}, async resetPassword() {},
+    hasPassword() { return false; }, async setPassword() {},
     async signOut() {
       if (!confirm('Demo mode: reset all demo data in this browser?')) return;
       db.close();

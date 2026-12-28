@@ -1,5 +1,5 @@
 // Firebase backend (Auth + Firestore + Storage), loaded from the official CDN.
-import { firebaseConfig } from './config.js?v=0.7.3';
+import { firebaseConfig } from './config.js?v=0.7.4';
 
 const V = '10.12.2';
 const base = `https://www.gstatic.com/firebasejs/${V}`;
@@ -70,6 +70,21 @@ export async function createBackend({ withAuth = true } = {}) {
     },
     async signInGoogle() { await au.signInWithPopup(auth, new au.GoogleAuthProvider()); },
     async resetPassword(email) { await au.sendPasswordResetEmail(auth, email); },
+    // Add (or change) an email/password login on the signed-in account — for browsers where
+    // Google sign-in can't work, like the Bluefy Bluetooth browser on iPhone.
+    hasPassword() { const u = auth.currentUser; return !!(u && u.providerData.some((p) => p.providerId === 'password')); },
+    async setPassword(pw) {
+      const u = auth.currentUser; if (!u) throw new Error('Not signed in');
+      const has = u.providerData.some((p) => p.providerId === 'password');
+      const run = () => (has ? au.updatePassword(u, pw) : au.linkWithCredential(u, au.EmailAuthProvider.credential(u.email, pw)));
+      try { await run(); }
+      catch (e) {
+        if (e.code !== 'auth/requires-recent-login') throw e;
+        // Firebase wants a fresh sign-in before adding a password: confirm with Google, then retry.
+        await au.reauthenticateWithPopup(u, new au.GoogleAuthProvider());
+        await run();
+      }
+    },
     async signOut() { await au.signOut(auth); }
   };
 }
