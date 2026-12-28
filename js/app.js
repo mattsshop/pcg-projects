@@ -1,8 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.6.2';
-import * as api from './api.js?v=0.6.2';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.6.2';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.6.2';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.0';
+import * as api from './api.js?v=0.7.0';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.0';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.0';
+import * as ble from './phomemo-ble.js?v=0.7.0';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -544,15 +545,25 @@ function printLabelsOnPC(canvases, wMm, hMm, rotate = false) {
 }
 
 function phomemoDialog(labs, single = false) {
-  const pref = prefGet('label2', { key: '50x80', w: 50, h: 80, fmt: 'pdf' });
-  const m = modal(`<h3>Label printer (Phomemo / IDPRT SP410)</h3>
+  const pref = prefGet('label2', { key: '50x80', w: 50, h: 80, fmt: ble.BLE_SUPPORTED ? 'ble' : 'pdf', head: 384, dens: 12 });
+  if (pref.fmt === 'ble' && !ble.BLE_SUPPORTED) pref.fmt = 'pdf';
+  const floorsIn = [...new Set(labs.map((l) => l.floor).filter(Boolean))];
+  const m = modal(`<h3>Print QR labels</h3>
     <label class="f"><span>Label size (match the roll in your printer)</span><select id="ls">${LABEL_SIZES.map((z) => `<option value="${z.key}" ${z.key === pref.key ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select></label>
     <div class="row" id="custom" ${pref.key === 'custom' ? '' : 'hidden'}><label class="f grow"><span>Width (mm)</span><input id="lw" type="number" value="${pref.w}"></label><label class="f grow"><span>Height (mm)</span><input id="lh" type="number" value="${pref.h}"></label></div>
-    ${single ? '' : `<label class="f"><span>Rooms (blank = all ${labs.length} shown, or e.g. 201-210, 214)</span><input id="lr" placeholder="All"></label>`}
-    <label class="f"><span>Make</span><select id="lf">
+    ${single ? '' : `<div class="f"><span>Rooms to print — tick the ones you want</span>
+      <div class="row" style="margin:4px 0 6px;gap:6px"><button type="button" id="selAll">All</button><button type="button" id="selNone">None</button>
+        ${floorsIn.map((f) => `<button type="button" data-fl="${esc(f)}">${esc(f)}</button>`).join('')}</div>
+      <div class="row" style="gap:6px;margin-bottom:6px"><input id="lr" class="grow" placeholder="Or type rooms, e.g. 201-210, 214"><button type="button" id="selRange">Select these</button></div>
+      <div id="roomList" class="room-pick">${labs.map((l, i) => `<label><input type="checkbox" data-i="${i}" checked><b>${esc(l.number)}</b><span class="muted small">${esc(l.type)}</span></label>`).join('')}</div></div>`}
+    <label class="f"><span>How to print</span><select id="lf">
+      ${ble.BLE_SUPPORTED ? `<option value="ble" ${pref.fmt === 'ble' ? 'selected' : ''}>Print straight to Phomemo by Bluetooth (no Print Master)</option>` : ''}
       <option value="pdf" ${pref.fmt === 'pdf' ? 'selected' : ''}>Label PDF, one label per page (Print Master)</option>
       <option value="img" ${pref.fmt === 'img' ? 'selected' : ''}>Single label pictures (tap one to share it)</option>
       <option value="pc" ${pref.fmt === 'pc' ? 'selected' : ''}>Print from this computer (IDPRT SP410 or any label printer)</option></select></label>
+    <div class="row" id="bleWrap" ${pref.fmt === 'ble' ? '' : 'hidden'} style="margin-bottom:10px">
+      <label class="f grow"><span>Printer</span><select id="lhead"><option value="384" ${pref.head != 576 ? 'selected' : ''}>M110 / M120 / M200 / M220 (2" head)</option><option value="576" ${pref.head == 576 ? 'selected' : ''}>3" wide models (M260 etc.)</option></select></label>
+      <label class="f" style="width:130px"><span>Darkness</span><select id="ldens">${[8, 10, 12, 14, 15].map((d) => `<option ${d == (pref.dens || 12) ? 'selected' : ''}>${d}</option>`).join('')}</select></label></div>
     <label class="inline-check" id="rotWrap" ${pref.fmt === 'pc' ? '' : 'hidden'} style="margin-bottom:10px"><input type="checkbox" id="lrot" ${pref.rot ? 'checked' : ''}> Rotate 90° — turn this on if the label prints sideways or across 2 labels</label>
     <div style="text-align:center;background:#eef0f3;border-radius:8px;padding:10px"><canvas id="lp" style="max-width:100%;max-height:220px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)"></canvas><div class="small muted" id="lcount"></div></div>
     <div id="lout"></div>
@@ -563,16 +574,27 @@ function phomemoDialog(labs, single = false) {
     $('#custom', m.el).hidden = key !== 'custom';
     return key === 'custom' ? { key, w: Math.max(10, +$('#lw', m.el).value || 50), h: Math.max(10, +$('#lh', m.el).value || 80) } : { key, w: z.w, h: z.h };
   };
-  const chosen = () => (single ? labs : labs.filter((l) => roomPicker($('#lr', m.el).value)(l.number)));
+  const boxes = () => $$('#roomList input[data-i]', m.el);
+  const chosen = () => (single ? labs : boxes().filter((b) => b.checked).map((b) => labs[+b.dataset.i]));
+  if (!single) {
+    const setAll = (fn) => { boxes().forEach((b) => { b.checked = fn(labs[+b.dataset.i]); }); preview(); };
+    $('#selAll', m.el).onclick = () => setAll(() => true);
+    $('#selNone', m.el).onclick = () => setAll(() => false);
+    $$('[data-fl]', m.el).forEach((b) => (b.onclick = () => setAll((l) => l.floor === b.dataset.fl)));
+    $('#selRange', m.el).onclick = () => { const t = roomPicker($('#lr', m.el).value); setAll((l) => t(l.number)); };
+    $('#lr', m.el).onkeydown = (e) => { if (e.key === 'Enter') $('#selRange', m.el).click(); };
+    $('#roomList', m.el).onchange = () => preview();
+  }
   const preview = () => {
     out.innerHTML = '';
     const z = size(), list = chosen();
-    $('#lcount', m.el).textContent = `${list.length} label${list.length === 1 ? '' : 's'} · ${z.w} × ${z.h} mm`;
+    $('#lcount', m.el).textContent = list.length ? `${list.length} label${list.length === 1 ? '' : 's'} · ${z.w} × ${z.h} mm${list.length > 1 ? ' · preview shows Room ' + list[0].number : ''}` : 'No rooms ticked';
     if (!list.length) return;
     try { const c = renderLabel(list[0], z.w, z.h), pv = $('#lp', m.el); pv.width = c.width; pv.height = c.height; pv.getContext('2d').drawImage(c, 0, 0); }
     catch (e) { $('#lcount', m.el).textContent = e.message; }
   };
-  ['#ls', '#lw', '#lh', '#lr', '#lf'].forEach((sel) => { const el = $(sel, m.el); if (el) el.oninput = el.onchange = () => { $('#rotWrap', m.el).hidden = $('#lf', m.el).value !== 'pc'; preview(); }; });
+  ['#ls', '#lw', '#lh', '#lf'].forEach((sel) => { const el = $(sel, m.el); if (el) el.oninput = el.onchange = () => { $('#rotWrap', m.el).hidden = $('#lf', m.el).value !== 'pc'; $('#bleWrap', m.el).hidden = $('#lf', m.el).value !== 'ble'; $('#go', m.el).textContent = $('#lf', m.el).value === 'ble' ? 'Next' : 'Build labels'; preview(); }; });
+  if ($('#lf', m.el).value === 'ble') $('#go', m.el).textContent = 'Next';
   preview();
   $('#x', m.el).onclick = m.close;
   const shareFile = (f) => navigator.share({ files: [f] }).catch((err) => { if (err.name !== 'AbortError') toast('Could not share: ' + err.message, 6000); });
@@ -580,9 +602,33 @@ function phomemoDialog(labs, single = false) {
     const z = size(), list = chosen(), fmt = $('#lf', m.el).value;
     if (!list.length) return alert('No rooms match.');
     const rot = $('#lrot', m.el).checked;
-    prefSet('label2', { ...z, fmt, rot });
+    const head = +$('#lhead', m.el).value, dens = +$('#ldens', m.el).value;
+    prefSet('label2', { ...z, fmt, rot, head, dens });
     const canvases = list.map((l) => renderLabel(l, z.w, z.h));
     const slug = (t) => String(t).replace(/[^\w]+/g, '_');
+    if (fmt === 'ble') {
+      let stop = false;
+      out.innerHTML = `<div class="card" style="margin:12px 0 0;background:#f6fbf8"><b>${list.length} label${list.length === 1 ? '' : 's'}</b> ready, ${z.w} × ${z.h} mm.
+        <div class="small" style="margin:4px 0 8px">Turn the printer on and close Print Master (it holds the Bluetooth connection). The first time, tap Print and pick your printer from the list — its name usually starts with M110, M120, M220 or Q.</div>
+        <div class="row"><button class="primary" id="blePrint">Print ${list.length} label${list.length === 1 ? '' : 's'}</button><button id="bleStop" hidden>Stop</button><button id="bleForget" ${ble.isConnected() ? '' : 'hidden'}>Use a different printer</button></div>
+        <div id="bleMsg" class="small" style="margin-top:8px">${ble.isConnected() ? 'Connected to ' + esc(ble.printerName()) : ''}</div></div>`;
+      const msg = $('#bleMsg', out);
+      $('#bleForget', out).onclick = () => { ble.forget(); msg.textContent = 'Printer forgotten — tap Print to pick one.'; $('#bleForget', out).hidden = true; };
+      $('#bleStop', out).onclick = () => { stop = true; msg.textContent = 'Stopping after this label…'; };
+      $('#blePrint', out).onclick = async () => {
+        const btn = $('#blePrint', out); btn.disabled = true; stop = false;
+        try {
+          if (!ble.isConnected()) { msg.textContent = 'Pick your printer…'; await ble.connect(); }
+          $('#bleForget', out).hidden = false; $('#bleStop', out).hidden = false;
+          const n = await ble.printLabels(canvases, { headDots: head, density: dens, onProgress: (i, t) => { msg.textContent = i < t ? `Printing ${i + 1} of ${t} on ${ble.printerName()}…` : `Done — ${t} printed.`; }, shouldStop: () => stop });
+          if (stop) msg.textContent = `Stopped after ${n} label${n === 1 ? '' : 's'}.`;
+        } catch (err) {
+          if (err.name === 'NotFoundError') msg.textContent = 'No printer picked.';
+          else { msg.textContent = 'Could not print: ' + err.message; ble.forget(); }
+        } finally { btn.disabled = false; $('#bleStop', out).hidden = true; }
+      };
+      return;
+    }
     if (fmt === 'pc') {
       printLabelsOnPC(canvases, z.w, z.h, rot);
       out.innerHTML = `<div class="card" style="margin:12px 0 0;background:#f6fbf8"><b>${list.length} label${list.length === 1 ? '' : 's'}</b> sent to the print window, ${z.w} × ${z.h} mm.<br>
@@ -600,7 +646,7 @@ function phomemoDialog(labs, single = false) {
         <b>${list.length} label${list.length === 1 ? '' : 's'}</b>, one per page, ${z.w} × ${z.h} mm.<br>
         <span class="small">${CAN_SHARE_PDF
           ? (IS_IOS ? 'Tap <b>Share PDF</b> → <b>Save to Files</b>, then in Print Master import it from <b>Files</b> and print. (If Print Master shows in the share menu, you can pick it directly.)'
-                    : 'Tap <b>Share PDF</b> and pick <b>Print Master</b>. If it isn\'t listed, save the PDF, then open it from Print Master.')
+                    : 'Tap <b>Share PDF</b> and pick <b>Print Master</b>. If Print Master only opens without your labels, tap <b>Open PDF</b> to save it, then in Print Master add it from your files (PDF / document print).')
           : 'Download the PDF, then open or import it in your label printer\'s app.'}<br>In Print Master set the same label size and print at 100%.</span>
         <div class="row" style="margin-top:8px">${CAN_SHARE_PDF ? '<button class="primary" id="shPdf">Share PDF</button>' : ''}
         <a class="btn ${CAN_SHARE_PDF ? '' : 'primary'}" href="${url}" download="${esc(name)}" target="_blank">${CAN_SHARE_PDF ? 'Open PDF' : 'Download PDF'}</a></div></div>`;
@@ -609,7 +655,7 @@ function phomemoDialog(labs, single = false) {
       const files = [];
       for (let k = 0; k < canvases.length; k++) files.push(await canvasToJpegFile(canvases[k], `Room_${slug(list[k].number)}.jpg`));
       const urls = files.map((f) => URL.createObjectURL(f));
-      out.innerHTML = `<p class="small" style="margin:12px 0 6px">${CAN_SHARE_JPG ? 'Tap a label, then pick <b>Print Master</b> (Phomemo) in the share menu and print.' : 'Tap a label to open it, then save it (long-press on a phone) and print it from your label printer\'s app.'}</p>
+      out.innerHTML = `<p class="small" style="margin:12px 0 6px">${CAN_SHARE_JPG ? 'Tap a label, then pick <b>Print Master</b> in the share menu. If Print Master only opens without the label, long-press the label here → save image, then in Print Master add it from your photos.' : 'Tap a label to open it, then save it (long-press on a phone) and print it from your label printer\'s app.'}</p>
         <div class="sheet-thumbs">${files.map((f, k) => `<a href="${urls[k]}" download="${esc(f.name)}" target="_blank" data-k="${k}" class="sheet-thumb" style="text-align:center"><img src="${urls[k]}" alt="" style="height:120px">Room ${esc(list[k].number)}</a>`).join('')}</div>`;
       if (CAN_SHARE_JPG) $$('[data-k]', out).forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); shareFile(files[+a.dataset.k]); }));
     }

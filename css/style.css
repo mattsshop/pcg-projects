@@ -139,3 +139,8 @@ table.list tr.click { cursor: pointer; } table.list tr.click:hover td { backgrou
   .lp-page:last-child { page-break-after: auto; break-after: auto; }
   .lp-page img { display: block; image-rendering: pixelated; }
 }
+
+/* room checklist in the label printer dialog */
+.room-pick { max-height: 230px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 8px; background: #fafbfc; }
+.room-pick label { display: flex; align-items: center; gap: 6px; padding: 4px 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.room-pick input { width: auto; }

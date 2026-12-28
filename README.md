@@ -3,7 +3,7 @@
 Perimeter Construction Group's app for running hotel projects during construction.
 Hosted on GitHub Pages, backed by Firebase (Auth + Firestore + Storage).
 
-**Current version: v0.6.2** (shown in the footer of every page)
+**Current version: v0.7.0** (shown in the footer of every page)
 
 ## Module 1 — Rooms & QR codes
 
@@ -68,6 +68,8 @@ scans/{token}                       public copy of one room for the QR scan page
 ```
 
 ## Versions
+
+- **0.7.0** – Label printing: pick rooms from a checklist (All / None / by floor / type a range). New **Print straight to Phomemo by Bluetooth** (Chrome on Android or a computer; M110/M120/M200/M220 family) — prints the ticked labels one after another without Print Master. Better Print Master instructions when sharing only opens the app.
 
 - **0.6.2** – PC label printing: *Rotate 90°* option for printers whose driver feeds wide labels (4×2, 4×3) in portrait — fixes labels printing sideways across 2 labels. Remembered per browser.
 
