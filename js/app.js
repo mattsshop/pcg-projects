@@ -1,9 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.2';
-import * as api from './api.js?v=0.7.2';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.2';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.2';
-import * as ble from './phomemo-ble.js?v=0.7.2';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.3';
+import * as api from './api.js?v=0.7.3';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.3';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.3';
+import * as ble from './phomemo-ble.js?v=0.7.3';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -561,9 +561,11 @@ function phomemoDialog(labs, single = false) {
       <option value="pdf" ${pref.fmt === 'pdf' ? 'selected' : ''}>Label PDF, one label per page (Print Master)</option>
       <option value="img" ${pref.fmt === 'img' ? 'selected' : ''}>Single label pictures (tap one to share it)</option>
       <option value="pc" ${pref.fmt === 'pc' ? 'selected' : ''}>Print from this computer (IDPRT SP410 or any label printer)</option></select></label>
+    ${!ble.BLE_SUPPORTED && IS_IOS ? '<p class="small" style="background:#fff4d6;border-radius:8px;padding:8px">To print straight to the Phomemo from an iPhone, open this page in the free <b>Bluefy</b> browser app (Safari can\'t use Bluetooth). Sign in there once and a <b>Print straight to Phomemo by Bluetooth</b> option appears here.</p>' : ''}
     <div class="row" id="bleWrap" ${pref.fmt === 'ble' ? '' : 'hidden'} style="margin-bottom:10px">
       <label class="f grow"><span>Printer</span><select id="lhead"><option value="384" ${pref.head != 576 ? 'selected' : ''}>M110 / M120 / M200 / M220 (2" head)</option><option value="576" ${pref.head == 576 ? 'selected' : ''}>3" wide models (M260 etc.)</option></select></label>
-      <label class="f" style="width:130px"><span>Darkness</span><select id="ldens">${[8, 10, 12, 14, 15].map((d) => `<option ${d == (pref.dens || 12) ? 'selected' : ''}>${d}</option>`).join('')}</select></label></div>
+      <label class="f" style="width:120px"><span>Speed</span><select id="lspd"><option value="0" ${pref.fast ? '' : 'selected'}>Normal</option><option value="1" ${pref.fast ? 'selected' : ''}>Fast</option></select></label>
+      <label class="f" style="width:110px"><span>Darkness</span><select id="ldens">${[8, 10, 12, 14, 15].map((d) => `<option ${d == (pref.dens || 12) ? 'selected' : ''}>${d}</option>`).join('')}</select></label></div>
     <label class="inline-check" id="rotWrap" ${pref.fmt === 'pc' ? '' : 'hidden'} style="margin-bottom:10px"><input type="checkbox" id="lrot" ${pref.rot ? 'checked' : ''}> Rotate 90° — turn this on if the label prints sideways or across 2 labels</label>
     <div style="text-align:center;background:#eef0f3;border-radius:8px;padding:10px"><canvas id="lp" style="max-width:100%;max-height:220px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)"></canvas><div class="small muted" id="lcount"></div></div>
     <div id="lout"></div>
@@ -602,14 +604,14 @@ function phomemoDialog(labs, single = false) {
     const z = size(), list = chosen(), fmt = $('#lf', m.el).value;
     if (!list.length) return alert('No rooms match.');
     const rot = $('#lrot', m.el).checked;
-    const head = +$('#lhead', m.el).value, dens = +$('#ldens', m.el).value;
-    prefSet('label2', { ...z, fmt, rot, head, dens });
+    const head = +$('#lhead', m.el).value, dens = +$('#ldens', m.el).value, fast = $('#lspd', m.el).value === '1';
+    prefSet('label2', { ...z, fmt, rot, head, dens, fast });
     const canvases = list.map((l) => renderLabel(l, z.w, z.h));
     const slug = (t) => String(t).replace(/[^\w]+/g, '_');
     if (fmt === 'ble') {
       let stop = false;
       out.innerHTML = `<div class="card" style="margin:12px 0 0;background:#f6fbf8"><b>${list.length} label${list.length === 1 ? '' : 's'}</b> ready, ${z.w} × ${z.h} mm.
-        <div class="small" style="margin:4px 0 8px">Turn the printer on and fully close Print Master (swipe it away — it holds the Bluetooth connection). Tap Print and pick your printer (M110… or Q…). If Android asks <b>"Pair with …?"</b> tap <b>Pair</b> once — the first connection takes a few seconds.</div>
+        <div class="small" style="margin:4px 0 8px">Turn the printer on and fully close Print Master (swipe it away — it holds the Bluetooth connection). <b>Fast</b> speed roughly halves the time; switch back to Normal if labels come out blank or garbled. Tap Print and pick your printer (M110… or Q…). If Android asks <b>"Pair with …?"</b> tap <b>Pair</b> once — the first connection takes a few seconds.</div>
         <div class="row"><button class="primary" id="blePrint">Print ${list.length} label${list.length === 1 ? '' : 's'}</button><button id="bleStop" hidden>Stop</button><button id="bleForget" ${ble.isConnected() ? '' : 'hidden'}>Use a different printer</button></div>
         <div id="bleMsg" class="small" style="margin-top:8px">${ble.isConnected() ? 'Connected to ' + esc(ble.printerName()) : ''}</div>
         <details style="margin-top:6px"><summary class="small muted">Connection details</summary><pre id="bleLog" style="white-space:pre-wrap;font-size:11px;max-height:180px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px;margin:6px 0 0">${esc(ble.log.join('\n'))}</pre></details></div>`;
@@ -622,7 +624,7 @@ function phomemoDialog(labs, single = false) {
         try {
           if (!ble.isConnected()) { msg.textContent = 'Pick your printer…'; await ble.connect(); }
           $('#bleForget', out).hidden = false; $('#bleStop', out).hidden = false;
-          const n = await ble.printLabels(canvases, { headDots: head, density: dens, onProgress: (i, t) => { msg.textContent = i < t ? `Printing ${i + 1} of ${t} on ${ble.printerName()}…` : `Done — ${t} printed.`; }, shouldStop: () => stop });
+          const n = await ble.printLabels(canvases, { headDots: head, density: dens, fast, onProgress: (i, t) => { msg.textContent = i < t ? `Printing ${i + 1} of ${t} on ${ble.printerName()}…` : `Done — ${t} printed.`; }, shouldStop: () => stop });
           if (stop) msg.textContent = `Stopped after ${n} label${n === 1 ? '' : 's'}.`;
         } catch (err) {
           if (err.name === 'NotFoundError') msg.textContent = 'No printer picked.';

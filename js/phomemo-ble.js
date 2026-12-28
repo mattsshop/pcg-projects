@@ -10,9 +10,13 @@
 
 const SERVICES = [0xff00, 0xffe0, 0xae30, '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
 const CHUNK = 128;
+let chunkDelay = 20;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const BLE_SUPPORTED = typeof navigator !== 'undefined' && !!navigator.bluetooth;
+// Chrome (Android / PC) has navigator.bluetooth. On iPhone, Safari doesn't — but Bluetooth browsers such as
+// Bluefy provide it, and the WebBLE Safari extension provides navigator.webble.
+const BT = typeof navigator !== 'undefined' ? (navigator.bluetooth || navigator.webble || null) : null;
+export const BLE_SUPPORTED = !!BT;
 
 let device = null, ch = null, notify = null;
 let lastMsg = 0, skipNotify = false;
@@ -45,7 +49,9 @@ async function openGatt() {
   let svc = null;
   for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); note('Found printer service ' + (typeof s === 'number' ? '0x' + s.toString(16) : s)); break; } catch (e) { /* try next */ } }
   if (!svc) throw new Error(device.gatt.connected ? 'No Phomemo printer service found' : 'Printer dropped the connection while connecting');
-  const chars = await svc.getCharacteristics();
+  let chars = [];
+  try { chars = await svc.getCharacteristics(); } catch (e) { /* some iPhone Bluetooth browsers only support looking one up */ }
+  if (!chars.length) for (const u of ['0000ff02-0000-1000-8000-00805f9b34fb', '0000ff03-0000-1000-8000-00805f9b34fb']) { try { chars.push(await svc.getCharacteristic(u)); } catch (e) { /* not there */ } }
   ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
   if (!ch) throw new Error('No writable printer channel found');
   note('Print channel ' + ch.uuid.slice(4, 8) + (ch.properties.writeWithoutResponse ? ' (fast write)' : ' (write with reply)'));
@@ -69,7 +75,7 @@ export async function connect() {
   if (!BLE_SUPPORTED) throw new Error('This browser can\'t use Bluetooth. Use Chrome on Android or a computer.');
   let fresh = false;
   if (!device) {
-    device = await navigator.bluetooth.requestDevice({
+    device = await BT.requestDevice({
       filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [0xff00] }],
       optionalServices: SERVICES
     });
@@ -101,7 +107,7 @@ async function write(bytes) {
 async function writeChunked(bytes) {
   for (let i = 0; i < bytes.length; i += CHUNK) {
     if (!device || !device.gatt.connected) throw new Error(`Printer disconnected while sending (${Math.round(i / bytes.length * 100)}% sent)`);
-    await write(bytes.slice(i, i + CHUNK)); await wait(20);
+    await write(bytes.slice(i, i + CHUNK)); await wait(chunkDelay);
   }
 }
 
@@ -136,7 +142,8 @@ async function sendLabel(r, speed, density) {
 
 // Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
 export async function printLabels(canvases, opts = {}) {
-  const { headDots = 384, density = 12, speed = 5, onProgress = () => {}, shouldStop = () => false } = opts;
+  const { headDots = 384, density = 12, speed = 5, fast = false, onProgress = () => {}, shouldStop = () => false } = opts;
+  chunkDelay = fast ? 6 : 20;
   if (!isConnected()) await connect();
   for (let i = 0; i < canvases.length; i++) {
     if (shouldStop()) return i;
@@ -157,7 +164,7 @@ export async function printLabels(canvases, opts = {}) {
     }
     // Let it finish printing and feed to the next gap before the next label; sending too soon makes
     // the M110 misread picture data as commands and feed blank labels.
-    await wait(Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500);
+    if (i < canvases.length - 1) await wait(fast ? Math.max(1500, Math.ceil(r.lines / 220 * 1000) + 400) : Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500);
   }
   onProgress(canvases.length, canvases.length);
   return canvases.length;
