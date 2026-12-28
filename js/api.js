@@ -1,11 +1,11 @@
 // Data layer used by the app. Picks the demo or Firebase backend and adds project/room logic.
-import { DEMO, TABS } from './config.js?v=0.7.5';
+import { DEMO, TABS } from './config.js?v=0.7.6';
 
 let be = null;
 
 export async function initBackend(opts = {}) {
   if (be) return be;
-  const mod = DEMO ? await import('./backend-demo.js?v=0.7.5') : await import('./backend-firebase.js?v=0.7.5');
+  const mod = DEMO ? await import('./backend-demo.js?v=0.7.6') : await import('./backend-firebase.js?v=0.7.6');
   be = await mod.createBackend(opts);
   return be;
 }

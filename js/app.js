@@ -1,9 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.5';
-import * as api from './api.js?v=0.7.5';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.5';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.5';
-import * as ble from './phomemo-ble.js?v=0.7.5';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.6';
+import * as api from './api.js?v=0.7.6';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.6';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.6';
+import * as ble from './phomemo-ble.js?v=0.7.6';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));

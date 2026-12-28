@@ -8,7 +8,11 @@
 //   footer  1f f0 05 00 1f f0 03 00
 // Sent to GATT service 0xff00 / characteristic 0xff02 in 128-byte chunks with short pauses.
 
-const SERVICES = [0xff00, 0xffe0, 0xae30, '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+// Full 128-bit UUID strings: some iPhone Bluetooth browsers reject the short 16-bit numbers.
+const U16 = (h) => `0000${h}-0000-1000-8000-00805f9b34fb`;
+const SERVICES = [U16('ff00'), U16('ffe0'), U16('ae30'), '49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+const IOS = typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+let showAll = IOS; // iPhone Bluetooth browsers: skip the filtered list
 const CHUNK = 128;
 let chunkDelay = 20;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -55,19 +59,19 @@ async function openGatt() {
   const server = await device.gatt.connect();
   await wait(300);
   let svc = null;
-  for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); note('Found printer service ' + (typeof s === 'number' ? '0x' + s.toString(16) : s)); break; } catch (e) { /* try next */ } }
+  for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); note('Found printer service ' + String(s).slice(4, 8)); break; } catch (e) { /* try next */ } }
   if (!svc) throw new Error(device.gatt.connected ? 'No Phomemo printer service found' : 'Printer dropped the connection while connecting');
   let chars = [];
   try { chars = await svc.getCharacteristics(); } catch (e) { /* some iPhone Bluetooth browsers only support looking one up */ }
   if (!chars.length) for (const u of ['0000ff02-0000-1000-8000-00805f9b34fb', '0000ff03-0000-1000-8000-00805f9b34fb']) { try { chars.push(await svc.getCharacteristic(u)); } catch (e) { /* not there */ } }
-  ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
+  ch = chars.find((c) => String(c.uuid).toLowerCase().startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
   if (!ch) throw new Error('No writable printer channel found');
   const pr = ch.properties || {};
   note(`Print channel ${String(ch.uuid).slice(4, 8)} — props: ${pr.writeWithoutResponse ? 'writeNoReply ' : ''}${pr.write ? 'write ' : ''}${pr.notify ? 'notify' : ''}; methods: ${typeof ch.writeValueWithoutResponse === 'function' ? 'writeValueWithoutResponse ' : ''}${typeof ch.writeValue === 'function' ? 'writeValue' : ''}`);
   notify = null;
   if (!skipNotify) {
     try {
-      const n = chars.find((c) => c.uuid.startsWith('0000ff03'));
+      const n = chars.find((c) => String(c.uuid).toLowerCase().startsWith('0000ff03'));
       if (n) { await n.startNotifications(); n.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); notify = n; note('Status channel on'); }
     } catch (e) { note('Status channel not available: ' + errText(e)); }
   }
@@ -85,15 +89,22 @@ export async function connect() {
   let fresh = false;
   if (!device) {
     note('Opening printer list… (' + (navigator.bluetooth ? 'Web Bluetooth' : 'WebBLE') + ', ' + (/iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'computer') + ')');
-    try {
-      device = await BT.requestDevice({
-        filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [0xff00] }],
-        optionalServices: SERVICES
-      });
-    } catch (e) {
-      if (e && e.name === 'NotFoundError' && !/filter/i.test(e.message || '')) throw e; // user cancelled
-      note('Filtered list not supported (' + errText(e) + ') — showing all devices');
+    if (showAll) {
+      note('Showing all nearby Bluetooth devices — pick the M110 (or the name starting with Q)');
       device = await BT.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
+    } else {
+      try {
+        device = await BT.requestDevice({
+          filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [U16('ff00')] }],
+          optionalServices: SERVICES
+        });
+      } catch (e) {
+        if (e && e.name === 'NotFoundError' && !/filter/i.test(e.message || '')) throw e; // user cancelled
+        // The browser only allows opening the list right after a tap, so ask for one more tap.
+        showAll = true;
+        note('Filtered list not supported (' + errText(e) + ')');
+        throw new Error('This browser needs the full device list — tap Print again and pick the M110.');
+      }
     }
     note('Picked: ' + printerName());
     try { device.addEventListener('gattserverdisconnected', () => { ch = null; notify = null; }); }
