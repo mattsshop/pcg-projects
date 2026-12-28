@@ -14,40 +14,76 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const BLE_SUPPORTED = typeof navigator !== 'undefined' && !!navigator.bluetooth;
 
-let device = null, ch = null;
+let device = null, ch = null, notify = null;
+let lastMsg = 0;
 
 export const isConnected = () => !!(device && device.gatt && device.gatt.connected && ch);
 export const printerName = () => (device ? device.name || 'Phomemo printer' : '');
 
+// After picking a printer for the first time Android may still be finishing the pairing —
+// wait until the printer is heard (or 3 s) before connecting.
+async function waitReady() {
+  if (!device.watchAdvertisements) return wait(3000);
+  await new Promise((res) => {
+    const ac = new AbortController(); let done = false;
+    const fin = () => { if (!done) { done = true; try { ac.abort(); } catch (e) { /* ignore */ } res(); } };
+    setTimeout(fin, 4000);
+    device.addEventListener('advertisementreceived', fin, { once: true });
+    device.watchAdvertisements({ signal: ac.signal }).catch(fin);
+  });
+}
+
+async function openGatt() {
+  const server = await device.gatt.connect();
+  await wait(150);
+  let svc = null;
+  for (const s of SERVICES) { try { svc = await server.getPrimaryService(s); break; } catch (e) { /* try next */ } }
+  if (!svc) throw new Error('No Phomemo printer service found');
+  const chars = await svc.getCharacteristics();
+  ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
+  if (!ch) throw new Error('No writable printer channel found');
+  // The printer reports status on 0xff03; turning it on helps some printers accept jobs.
+  try {
+    notify = chars.find((c) => c.uuid.startsWith('0000ff03')) || null;
+    if (notify) { await notify.startNotifications(); notify.addEventListener('characteristicvaluechanged', () => { lastMsg = Date.now(); }); }
+  } catch (e) { notify = null; }
+  await wait(200);
+  if (!device.gatt.connected) throw new Error('Printer dropped the connection');
+}
+
 // Must be called from a tap/click (browser rule for Bluetooth pairing).
 export async function connect() {
   if (!BLE_SUPPORTED) throw new Error('This browser can\'t use Bluetooth. Use Chrome on Android or a computer.');
+  let fresh = false;
   if (!device) {
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
-    device.addEventListener('gattserverdisconnected', () => { ch = null; });
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'M1' }, { namePrefix: 'M2' }, { namePrefix: 'Q' }, { namePrefix: 'Phomemo' }, { services: [0xff00] }],
+      optionalServices: SERVICES
+    });
+    device.addEventListener('gattserverdisconnected', () => { ch = null; notify = null; });
+    fresh = true;
   }
-  const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
-  ch = null;
-  for (const s of SERVICES) {
-    let svc;
-    try { svc = await server.getPrimaryService(s); } catch (e) { continue; }
-    const chars = await svc.getCharacteristics();
-    ch = chars.find((c) => c.uuid.startsWith('0000ff02')) || chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
-    if (ch) break;
+  if (device.gatt.connected && ch) return printerName();
+  if (fresh) await waitReady();
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { await openGatt(); return printerName(); }
+    catch (e) { lastErr = e; try { device.gatt.disconnect(); } catch (x) { /* ignore */ } await wait(600 * (attempt + 1)); }
   }
-  if (!ch) { const n = printerName(); forget(); throw new Error(`Connected to "${n}" but it doesn't look like a Phomemo label printer. Pick the printer (name usually starts with M110, M120, M220 or Q…).`); }
-  return printerName();
+  throw lastErr;
 }
 
 export function forget() {
   try { if (device && device.gatt.connected) device.gatt.disconnect(); } catch (e) { /* ignore */ }
-  device = null; ch = null;
+  device = null; ch = null; notify = null;
 }
 
 async function write(bytes) {
   if (!ch) throw new Error('Printer not connected');
-  if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(bytes);
-  else await ch.writeValue(bytes);
+  if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) {
+    try { await ch.writeValueWithoutResponse(bytes); return; } catch (e) { if (!ch.properties.write) throw e; }
+  }
+  await ch.writeValue(bytes);
 }
 async function writeChunked(bytes) {
   for (let i = 0; i < bytes.length; i += CHUNK) { await write(bytes.slice(i, i + CHUNK)); await wait(20); }
@@ -73,7 +109,7 @@ export function toRaster(canvas, headDots = 384) {
 
 // Print each canvas as its own label. opts: headDots, density (1–15), speed (1–5), onProgress(i, n), shouldStop()
 export async function printLabels(canvases, opts = {}) {
-  const { headDots = 384, density = 12, speed = 3, onProgress = () => {}, shouldStop = () => false } = opts;
+  const { headDots = 384, density = 12, speed = 5, onProgress = () => {}, shouldStop = () => false } = opts;
   if (!isConnected()) await connect();
   for (let i = 0; i < canvases.length; i++) {
     if (shouldStop()) return i;
@@ -86,7 +122,10 @@ export async function printLabels(canvases, opts = {}) {
     await writeChunked(r.bytes);
     await wait(300);
     await write(new Uint8Array([0x1f, 0xf0, 0x05, 0x00, 0x1f, 0xf0, 0x03, 0x00]));
-    await wait(900); // let it feed to the next label before sending more
+    // Let it finish printing and feed to the next gap before the next label; sending too soon makes
+    // the M110 misread picture data as commands and feed blank labels.
+    await wait(Math.max(2500, Math.ceil(r.lines / 150 * 1000) + 1500) + 500);
+    if (!device || !device.gatt.connected) throw new Error('Printer disconnected after label ' + (i + 1));
   }
   onProgress(canvases.length, canvases.length);
   return canvases.length;

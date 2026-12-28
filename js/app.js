@@ -1,9 +1,9 @@
 // PCG Projects — main app (signed-in team members).
-import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.0';
-import * as api from './api.js?v=0.7.0';
-import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.0';
-import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.0';
-import * as ble from './phomemo-ble.js?v=0.7.0';
+import { APP_VERSION, DEMO, TABS, PIN_CATEGORIES } from './config.js?v=0.7.1';
+import * as api from './api.js?v=0.7.1';
+import { esc, renderRoom, fileUrl } from './roomview.js?v=0.7.1';
+import { LABEL_SIZES, renderLabel, canvasesToPdf, canvasToJpegFile, CAN_SHARE_PDF, CAN_SHARE_JPG, IS_IOS } from './labels.js?v=0.7.1';
+import * as ble from './phomemo-ble.js?v=0.7.1';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -609,7 +609,7 @@ function phomemoDialog(labs, single = false) {
     if (fmt === 'ble') {
       let stop = false;
       out.innerHTML = `<div class="card" style="margin:12px 0 0;background:#f6fbf8"><b>${list.length} label${list.length === 1 ? '' : 's'}</b> ready, ${z.w} × ${z.h} mm.
-        <div class="small" style="margin:4px 0 8px">Turn the printer on and close Print Master (it holds the Bluetooth connection). The first time, tap Print and pick your printer from the list — its name usually starts with M110, M120, M220 or Q.</div>
+        <div class="small" style="margin:4px 0 8px">Turn the printer on and fully close Print Master (swipe it away — it holds the Bluetooth connection). Tap Print and pick your printer (M110… or Q…). If Android asks <b>"Pair with …?"</b> tap <b>Pair</b> once — the first connection takes a few seconds.</div>
         <div class="row"><button class="primary" id="blePrint">Print ${list.length} label${list.length === 1 ? '' : 's'}</button><button id="bleStop" hidden>Stop</button><button id="bleForget" ${ble.isConnected() ? '' : 'hidden'}>Use a different printer</button></div>
         <div id="bleMsg" class="small" style="margin-top:8px">${ble.isConnected() ? 'Connected to ' + esc(ble.printerName()) : ''}</div></div>`;
       const msg = $('#bleMsg', out);
@@ -624,7 +624,8 @@ function phomemoDialog(labs, single = false) {
           if (stop) msg.textContent = `Stopped after ${n} label${n === 1 ? '' : 's'}.`;
         } catch (err) {
           if (err.name === 'NotFoundError') msg.textContent = 'No printer picked.';
-          else { msg.textContent = 'Could not print: ' + err.message; ble.forget(); }
+          else if (err.name === 'SecurityError' || err.name === 'NotAllowedError') msg.textContent = 'Bluetooth permission was blocked — allow Nearby devices / Bluetooth for Chrome, then try again.';
+          else { msg.innerHTML = 'Could not print: ' + esc(err.message) + '<br>Tap Print to try again (it reconnects to the same printer). If it keeps failing, tap <b>Use a different printer</b>.'; }
         } finally { btn.disabled = false; $('#bleStop', out).hidden = true; }
       };
       return;
